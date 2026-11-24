@@ -649,6 +649,12 @@ export default class Model<
     ...attrsList: Partial<T>[]
   ): CanonicalId[] {
     for (const attrs of attrsList) {
+      // there are no ids to find in empty attributes (ie, the previous attributes of a new model),
+      // and skipping them means idField functions aren't called with an empty object
+      if (!attrs || !Object.keys(attrs).length) {
+        continue;
+      }
+
       const value = typeof idField === "function" ? idField(attrs) : getNestedValue(attrs, idField);
       const ids = [...new Set([value].flat().filter(Boolean) as CanonicalId[])];
 

@@ -897,6 +897,19 @@ describe("Model", () => {
         expect(todo.get("updated_by")).toBe(null);
       });
 
+      it("subscribes when the id is first set after the model is created", () => {
+        const model = new SubscribingReferenceModel({ id: "todo2" });
+
+        expect(canonicalCallbackContexts("alice")).not.toContain(model);
+
+        model.set({ updated_by: { _id: "alice", name: "Alice" } });
+        expect(canonicalCallbackContexts("alice")).toContain(model);
+
+        alice.set({ name: "Alice 2" });
+        expect(model.get("updated_by")).toEqual({ _id: "alice", name: "Alice 2" });
+        model.unsubscribe();
+      });
+
       it("does not subscribe the empty model", () => {
         todo.isEmptyModel = true;
         todo.set({ updated_by: { _id: "alice", name: "Alice" } });
@@ -952,6 +965,71 @@ describe("Model", () => {
 
         expect(canonicalCallbackContexts("ann")).not.toContain(model);
         expect(canonicalCallbackContexts("ann")).not.toContain(model2);
+        model.unsubscribe();
+        model2.unsubscribe();
+      });
+
+      it("does not subscribe if the subscribe option is false", () => {
+        const model = new SubscribingArrayModel(
+          { id: "todo2", assignees: [{ _id: "cal", name: "Cal" }] },
+          { subscribe: false },
+        );
+
+        expect(canonicalCallbackContexts("cal")).not.toContain(model);
+      });
+
+      it("subscribes to ids returned when the model is fetched", async () => {
+        const model = new SubscribingArrayModel({ id: "todo2" });
+
+        vi.spyOn(model, "sync").mockResolvedValue([
+          { id: "todo2", assignees: [{ _id: "cal", name: "Cal" }] },
+          {},
+        ]);
+
+        await model.fetch();
+
+        expect(canonicalCallbackContexts("cal")).toContain(model);
+
+        cal.set({ name: "Cal 2" });
+        expect(model.get("assignees")).toEqual([{ _id: "cal", name: "Cal 2" }]);
+        model.unsubscribe();
+      });
+
+      it("reconciles subscriptions when the model is saved", async () => {
+        vi.spyOn(todo, "sync").mockResolvedValue([
+          {
+            id: "todo1",
+            assignees: [
+              { _id: "bea", name: "Bea" },
+              { _id: "cal", name: "Cal" },
+            ],
+          },
+          {},
+        ]);
+
+        await todo.save({ title: "new title" });
+
+        expect(canonicalCallbackContexts("ann")).not.toContain(todo);
+        expect(canonicalCallbackContexts("bea")).toContain(todo);
+        expect(canonicalCallbackContexts("cal")).toContain(todo);
+      });
+
+      it("subscribes when the first id is added to an empty list", () => {
+        const model = new SubscribingArrayModel({ id: "todo2", assignees: [] });
+
+        model.set({ assignees: [{ _id: "cal", name: "Cal" }] });
+
+        expect(canonicalCallbackContexts("cal")).toContain(model);
+        model.unsubscribe();
+      });
+
+      it("removes a canonical model from the cache when its id is removed and it has no more subscribers", () => {
+        ann.unsubscribe();
+        todo.set({ assignees: [{ _id: "bea", name: "Bea" }] });
+
+        expect(canonicalModelCache.get(CanonicalTestModel).has("ann")).toBe(false);
+        // bea still has subscribers
+        expect(canonicalModelCache.get(CanonicalTestModel).has("bea")).toBe(true);
       });
 
       it("passes the canonical id to fromSource so only the matching entry is updated", () => {
