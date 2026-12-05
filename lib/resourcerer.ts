@@ -13,7 +13,7 @@ import React, {
 import Collection from "./collection.js";
 import ErrorBoundary from "./error-boundary.js";
 import Model from "./model.js";
-import ModelCache, { invalidate } from "./model-cache.js";
+import ModelCache, { ErrorSubscribers, invalidate } from "./model-cache.js";
 import ReactDOM from "react-dom";
 import request from "./request.js";
 import type {
@@ -140,6 +140,11 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
   // useEffect is finally called.
   const cachedModelsSinceLastEffect = useRef<{ [key: ResourceKeys]: boolean }>({});
   const refetchedModelsSinceLastEffect = useRef<{ [key: string]: boolean }>({});
+  // errored resources that have been refetched. these have no model in the cache to hold a
+  // `refetching` flag, so we keep track of them here until the next render consumes them. note that
+  // this can't be reset in an effect like the refs above, because React flushes the previous
+  // render's pending effects before processing the update that the retry triggers
+  const retriedResources = useRef<{ [key: string]: boolean }>({});
   const forceUpdate = useForceUpdate();
 
   // note that this only tells when cache keys have changed. if a resource has already been
@@ -165,12 +170,14 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
           // a side effect (ie, not from props changing). this handles that case.
           !models[getResourcePropertyName(name, config.resourceKey)] ||
           !hasAllDependencies(["", prevConfig]) ||
-          // we only want to refetch if the resource is currently in a loaded state. but then
-          // we'll move to a loading state and short-circuit the render cycle, and it won't be
-          // loaded in the next cycle. that's why we use the ref, as well
+          // we only want to refetch (or retry) if the resource is currently in a loaded (or
+          // errored) state. but then we'll move to a loading state and short-circuit the render
+          // cycle, and it won't be loaded in the next cycle. that's why we use the ref, as well
           (config.refetch &&
-            (hasLoaded(loadingStates[getResourceState(name)] as LoadingStates) ||
-              refetchedModelsSinceLastEffect.current[name])) ||
+            hasLoaded(loadingStates[getResourceState(name)] as LoadingStates)) ||
+          (retriedResources.current[name] &&
+            hasErrored(loadingStates[getResourceState(name)] as LoadingStates)) ||
+          refetchedModelsSinceLastEffect.current[name] ||
           // make sure if we were lazy and are no longer lazy (from the same component) that we
           // get included in the list to get updated (and vice versa)
           prevConfig?.lazy !== config.lazy
@@ -261,10 +268,12 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
   // register any refetched items in the ref so that when we short-circuit the render we still
   // know which ones we need to fetch
   resourcesToFetch.forEach(([name, config]) => {
-    if (config.refetch) {
+    if (config.refetch || retriedResources.current[name]) {
       refetchedModelsSinceLastEffect.current[name] = true;
     }
   });
+  // retries are consumed now; refetchedModelsSinceLastEffect carries them through the short-circuit
+  retriedResources.current = {};
 
   // render-phase loading state changes: resources that are newly loading, have lost their
   // dependencies and gone back to pending, or have become loaded straight from the cache. don't
@@ -300,6 +309,7 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
 
           // unregister component from previous models that are getting updated
           ModelCache.unregister(componentRef.current, prevCacheKey);
+          ErrorSubscribers.remove(componentRef.current, prevCacheKey);
 
           // this is our re-caching: if we already have a new model in the cache that has now been
           // saved (and thus has a real cache key), move the model to the new cache key and remove
@@ -319,6 +329,8 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
           cacheKey === findCacheKey([name, config], getResources, currentPropsRef.current),
         setResourceState,
         onRequestSuccess: (model, status, [name, config]) => {
+          ErrorSubscribers.remove(componentRef.current, getCacheKey(config));
+
           // to batch these state updates into one, per this comment:
           // https://stackoverflow.com/questions/48563650/
           // does-react-keep-the-order-for-state-updates/48610973#48610973
@@ -332,6 +344,13 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
           });
         },
         onRequestFailure: (status, [name, config]) => {
+          // subscribe so that a refetch of this errored resource, from this or any other component,
+          // retries it here, too
+          ErrorSubscribers.add(getCacheKey(config), componentRef.current, () => {
+            retriedResources.current[name] = true;
+            forceUpdate();
+          });
+
           ReactDOM.unstable_batchedUpdates(() => {
             // request failed, which means this model should not be in the cache. but we still want
             // to set our model state so that when we go back into a loading state, the empty
@@ -370,6 +389,7 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
 
     return () => {
       ModelCache.unregister(componentRef.current);
+      ErrorSubscribers.remove(componentRef.current);
       // use _current_ props when getting the models here, because if any have changed over the
       // lifecycle of the component then they should have already had listeners removed. this only
       // removes listeners from the 'last' batch before unmounting
@@ -397,7 +417,8 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
         keys = Array.isArray(keys) ? keys : [keys];
 
         keys.forEach((name) => {
-          const model = getModelFromCache(findConfig([name, {}], getResources, props));
+          const config = findConfig([name, {}], getResources, props);
+          const model = getModelFromCache(config);
 
           /**
            * Set a refetching flag on the model and re-render. This will cause all components
@@ -406,6 +427,17 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
           if (model) {
             model.refetching = true;
             model.triggerUpdate();
+          } else if (
+            // findConfig returns a config with an empty resourceKey if this component doesn't
+            // have the resource
+            config.resourceKey &&
+            hasErrored(loadingStates[getResourceState(name)] as LoadingStates)
+          ) {
+            /**
+             * Errored resources aren't in the cache, so there's no model to flag. Instead, notify
+             * all components that errored on this resource to retry it.
+             */
+            ErrorSubscribers.notify(getCacheKey(config));
           }
         });
       });
