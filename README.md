@@ -1100,6 +1100,8 @@ function MyComponent(props) {
 **NOTE:**
 * The list returned by the function should only include keys that are currently returned by the executor function. In the example above, returning `userTodos` would not fetch anything because it is not part of the current executor function. To conditionally fetch another resource, add it to the executor function with [dependsOn](#serial-requests).
 * The resource that will be refetched is the version returned by the executor function with the current props. To fetch a different version, use the standard props flow instead of refetching.
+* Errored resources can be refetched, too. All components using that resource will be put back into a loading state together, and only a single request will be made.
+* Refetching a resource that is currently loading has no effect.
 
 ## Cache Invalidation
 

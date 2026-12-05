@@ -1304,6 +1304,51 @@ describe("resourcerer", () => {
       expect(getFetchCount()).toEqual(fetchCount + 1);
     });
 
+    it("retries a previously-loaded resource whose refetch failed", async () => {
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasLoaded);
+
+      shouldResourcesError = true;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "error");
+      expect(requestSpy.mock.calls.length).toEqual(4);
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loaded");
+      expect(requestSpy.mock.calls.length).toEqual(5);
+    });
+
+    it("can still be retried after a new resource is added", async () => {
+      shouldResourcesError = true;
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasErrored);
+
+      // adding prefetches introduces new resources with no previous config, whose previous cache
+      // key is an empty string. this shouldn't remove our other error subscriptions
+      dataChild = findDataChild(renderUseResources({ prefetch: true }));
+      await new Promise((res) => window.setTimeout(res, 50));
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loaded");
+    });
+
+    it("does nothing for a resource that is still loading", async () => {
+      dataChild = findDataChild(renderUseResources());
+
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.hasLoaded);
+      await new Promise((res) => window.setTimeout(res, 50));
+
+      expect(requestSpy.mock.calls.length).toEqual(3);
+    });
+
     it("does nothing for resources the component doesn't have", async () => {
       shouldResourcesError = true;
       dataChild = findDataChild(renderUseResources());

@@ -13,7 +13,8 @@ import React, {
 import Collection from "./collection.js";
 import ErrorBoundary from "./error-boundary.js";
 import Model from "./model.js";
-import ModelCache, { ErrorSubscribers, invalidate } from "./model-cache.js";
+import ModelCache, { invalidate } from "./model-cache.js";
+import ErrorSubscribers from "./error-subscribers.js";
 import ReactDOM from "react-dom";
 import request from "./request.js";
 import type {
@@ -172,9 +173,12 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
           !hasAllDependencies(["", prevConfig]) ||
           // we only want to refetch (or retry) if the resource is currently in a loaded (or
           // errored) state. but then we'll move to a loading state and short-circuit the render
-          // cycle, and it won't be loaded in the next cycle. that's why we use the ref, as well
+          // cycle, and it won't be loaded in the next cycle. that's why we use the ref, as well.
+          // note that a refetch (as opposed to a retry) can also come from an errored state when
+          // the model is still cached, ie a previously-loaded resource whose refetch failed
           (config.refetch &&
-            hasLoaded(loadingStates[getResourceState(name)] as LoadingStates)) ||
+            (hasLoaded(loadingStates[getResourceState(name)] as LoadingStates) ||
+              hasErrored(loadingStates[getResourceState(name)] as LoadingStates))) ||
           (retriedResources.current[name] &&
             hasErrored(loadingStates[getResourceState(name)] as LoadingStates)) ||
           refetchedModelsSinceLastEffect.current[name] ||
