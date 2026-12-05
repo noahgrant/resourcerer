@@ -1218,6 +1218,151 @@ describe("resourcerer", () => {
     expect(requestSpy.mock.calls.length).toEqual(8);
   });
 
+  describe("refetching errored resources", () => {
+    const getFetchCount = () =>
+      Model.prototype.fetch.mock.calls.length + Collection.prototype.fetch.mock.calls.length;
+
+    it("retries the resource and puts it back into a loading state", async () => {
+      shouldResourcesError = true;
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasErrored);
+      expect(dataChild.props.decisionsLoadingState).toEqual("error");
+      expect(requestSpy.mock.calls.length).toEqual(3);
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      // other errored resources are untouched
+      expect(dataChild.props.userLoadingState).toEqual("error");
+
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loaded");
+      expect(requestSpy.mock.calls.length).toEqual(4);
+      expect(dataChild.props.decisionsCollection).toBeDefined();
+    });
+
+    it("can be retried again if the retry errors", async () => {
+      shouldResourcesError = true;
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasErrored);
+
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "error");
+      expect(requestSpy.mock.calls.length).toEqual(4);
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loaded");
+      expect(requestSpy.mock.calls.length).toEqual(5);
+    });
+
+    it("puts all components using the resource into a loading state with a single request", async () => {
+      class SecondTestChild extends React.Component {
+        render() {
+          return <div />;
+        }
+      }
+
+      class RefetchWrapper extends React.Component {
+        render() {
+          return (
+            <>
+              <TestComponent />
+              <TestComponent TestChildren={SecondTestChild} />
+            </>
+          );
+        }
+      }
+
+      shouldResourcesError = true;
+
+      const refetchWrapper = ReactDOM.render(<RefetchWrapper />, renderNode);
+
+      dataChild = findDataChild(refetchWrapper);
+      const secondChild = findDataChild(refetchWrapper, SecondTestChild);
+
+      await waitsFor(() => dataChild.props.hasErrored && secondChild.props.hasErrored);
+
+      const fetchCount = getFetchCount();
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      expect(secondChild.props.decisionsLoadingState).toEqual("loading");
+
+      await Promise.all([
+        waitsFor(() => dataChild.props.decisionsLoadingState === "loaded"),
+        waitsFor(() => secondChild.props.decisionsLoadingState === "loaded"),
+      ]);
+
+      // both components went through the request module, but only one fetch was made
+      expect(getFetchCount()).toEqual(fetchCount + 1);
+    });
+
+    it("retries a previously-loaded resource whose refetch failed", async () => {
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasLoaded);
+
+      shouldResourcesError = true;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "error");
+      expect(requestSpy.mock.calls.length).toEqual(4);
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loaded");
+      expect(requestSpy.mock.calls.length).toEqual(5);
+    });
+
+    it("can still be retried after a new resource is added", async () => {
+      shouldResourcesError = true;
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasErrored);
+
+      // adding prefetches introduces new resources with no previous config, whose previous cache
+      // key is an empty string. this shouldn't remove our other error subscriptions
+      dataChild = findDataChild(renderUseResources({ prefetch: true }));
+      await new Promise((res) => window.setTimeout(res, 50));
+
+      shouldResourcesError = false;
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loading");
+      await waitsFor(() => dataChild.props.decisionsLoadingState === "loaded");
+    });
+
+    it("does nothing for a resource that is still loading", async () => {
+      dataChild = findDataChild(renderUseResources());
+
+      dataChild.props.refetch("decisions");
+      await waitsFor(() => dataChild.props.hasLoaded);
+      await new Promise((res) => window.setTimeout(res, 50));
+
+      expect(requestSpy.mock.calls.length).toEqual(3);
+    });
+
+    it("does nothing for resources the component doesn't have", async () => {
+      shouldResourcesError = true;
+      dataChild = findDataChild(renderUseResources());
+
+      await waitsFor(() => dataChild.props.hasErrored);
+
+      dataChild.props.refetch("nonexistent");
+      await new Promise((res) => window.setTimeout(res, 50));
+
+      expect(requestSpy.mock.calls.length).toEqual(3);
+      expect(dataChild.props.decisionsLoadingState).toEqual("error");
+    });
+  });
+
   describe("invalidate", () => {
     it("removes models from the cache immediately", async () => {
       dataChild = findDataChild(renderUseResources());

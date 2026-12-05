@@ -2,6 +2,7 @@ import { ResourcesConfig } from "./config.js";
 import type Collection from "./collection.js";
 import type Model from "./model.js";
 import { ResourceKeys } from "./types.js";
+import ErrorSubscribers from "./error-subscribers.js";
 
 type Component = NonNullable<unknown>;
 
@@ -123,6 +124,7 @@ const ModelCache = {
   __removeAll__() {
     modelCache.forEach((val, key) => clearModel(key));
     componentManifest.forEach((val, key) => componentManifest.delete(key));
+    ErrorSubscribers.__removeAll__();
   },
 };
 
