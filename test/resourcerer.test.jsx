@@ -71,6 +71,20 @@ const getResources = (props) => ({
       },
     }
   : {}),
+  // mirrors a parent resource whose provided prop gates a dependent resource that also depends
+  // on the parent's own props (ie, the dependent waits until the provided prop "catches up")
+  ...(props.switchSerial ?
+    {
+      user: {
+        path: { userId: props.userId, fraudLevel: props.fraudLevel },
+        provides: (model, { userId }) => ({ providedUserId: userId }),
+      },
+      decisionLogs: {
+        path: { logs: `${props.userId}-${props.providedUserId}` },
+        dependsOn: props.providedUserId === props.userId,
+      },
+    }
+  : {}),
   ...(props.customName ?
     {
       customDecisions: {
@@ -900,6 +914,33 @@ describe("resourcerer", () => {
 
       DecisionLogsCollection.dependencies = originalDependencies;
     });
+  });
+
+  it("sets a cached dependent model when its cache key changes twice before an effect", async () => {
+    var getUserKey = (userId) =>
+        getCacheKey({ resourceKey: "user", path: { userId, fraudLevel: "high" } }),
+      getLogsKey = (userId) =>
+        getCacheKey({ resourceKey: "decisionLogs", path: { logs: `${userId}-${userId}` } }),
+      noahLogs = new Collection(),
+      zorahLogs = new Collection();
+
+    ModelCache.put("decisions", new Collection());
+    ModelCache.put(getUserKey("noah"), new Model());
+    ModelCache.put(getUserKey("zorah"), new Model());
+    ModelCache.put(getLogsKey("noah"), noahLogs);
+    ModelCache.put(getLogsKey("zorah"), zorahLogs);
+
+    dataChild = findDataChild(renderUseResources({ switchSerial: true }));
+    await waitsFor(() => dataChild.props.decisionLogsCollection === noahLogs);
+
+    // switching makes decisionLogs pending for one render (its provided prop is stale), during
+    // which the parent resolves from the cache and provides the new prop in the same render pass
+    dataChild = findDataChild(renderUseResources({ switchSerial: true, userId: "zorah" }));
+    await waitsFor(() => dataChild.props.providedUserId === "zorah");
+
+    expect(dataChild.props.decisionLogsLoadingState).toEqual("loaded");
+    expect(dataChild.props.decisionLogsCollection).toBe(zorahLogs);
+    expect(requestSpy.mock.calls.map(([key]) => key)).not.toContain(getLogsKey("zorah"));
   });
 
   describe("for a resource with a 'provides' option", () => {
