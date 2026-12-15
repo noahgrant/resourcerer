@@ -138,8 +138,11 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
   // prevProps will not (and should not) have changed, the same models that we're to be updated
   // as state in the first render phase would also be up for update in the next one. so we have
   // to keep track of which models have been updated in state, and then we'll reset this when
-  // useEffect is finally called.
-  const cachedModelsSinceLastEffect = useRef<{ [key: ResourceKeys]: boolean }>({});
+  // useEffect is finally called. we store the cache key that was set (not just a flag) because a
+  // resource's cache key can change again within the same render pass, ie when it goes pending and
+  // then resolves from the cache once a parent resource provides its props. that new model still
+  // needs to be set.
+  const cachedModelsSinceLastEffect = useRef<{ [key: ResourceKeys]: string }>({});
   const refetchedModelsSinceLastEffect = useRef<{ [key: string]: boolean }>({});
   // errored resources that have been refetched. these have no model in the cache to hold a
   // `refetching` flag, so we keep track of them here until the next render consumes them. note that
@@ -233,9 +236,12 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
     nextLoadingStates,
   );
   // "cached" is a misnomer...
+  // prefetched entries share a name with their main entry but not a cache key, so they must stay
+  // out of here (they also have no model state of their own). loadedResources never has them.
   const cachedResources = pendingResources
+    .filter(withoutPrefetch)
     .concat(loadedResources)
-    .filter(([name]) => !cachedModelsSinceLastEffect.current[name]);
+    .filter(([name, config]) => cachedModelsSinceLastEffect.current[name] !== getCacheKey(config));
 
   // here we set any newly-pending resources as well as any already-loaded resources as model state,
   // short-circuiting the render cycle since this update happens in the render phase. this is a
@@ -245,7 +251,7 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
   if (cachedResources.length) {
     setModels(modelAggregator(cachedResources));
     cachedResources.forEach(([name, config]) => {
-      cachedModelsSinceLastEffect.current[name] = true;
+      cachedModelsSinceLastEffect.current[name] = getCacheKey(config);
     });
 
     // because we don't go through the request module for normal-flow resources that are cached,

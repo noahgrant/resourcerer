@@ -52,6 +52,7 @@ const getResources = (props) => ({
       searchQuery: {
         params: { from: props.page },
         prefetches: [{ page: props.page + 10 }],
+        ...("prefetchGate" in props ? { dependsOn: !!props.prefetchGate } : {}),
       },
     }
   : {}),
@@ -68,6 +69,20 @@ const getResources = (props) => ({
       decisionLogs: {
         path: { logs: props.serialProp },
         dependsOn: !!props.serialProp,
+      },
+    }
+  : {}),
+  // mirrors a parent resource whose provided prop gates a dependent resource that also depends
+  // on the parent's own props (ie, the dependent waits until the provided prop "catches up")
+  ...(props.switchSerial ?
+    {
+      user: {
+        path: { userId: props.userId, fraudLevel: props.fraudLevel },
+        provides: (model, { userId }) => ({ providedUserId: userId }),
+      },
+      decisionLogs: {
+        path: { logs: `${props.userId}-${props.providedUserId}` },
+        dependsOn: props.providedUserId === props.userId,
       },
     }
   : {}),
@@ -902,6 +917,34 @@ describe("resourcerer", () => {
     });
   });
 
+  it("sets a cached dependent model when its cache key changes twice before an effect", async () => {
+    var getUserKey = (userId) =>
+        getCacheKey({ resourceKey: "user", path: { userId, fraudLevel: "high" } }),
+      getLogsKey = (userId) =>
+        getCacheKey({ resourceKey: "decisionLogs", path: { logs: `${userId}-${userId}` } }),
+      noahLogs = new Collection(),
+      zorahLogs = new Collection();
+
+    ModelCache.put("decisions", new Collection());
+    ModelCache.put(getUserKey("noah"), new Model());
+    ModelCache.put(getUserKey("zorah"), new Model());
+    ModelCache.put(getLogsKey("noah"), noahLogs);
+    ModelCache.put(getLogsKey("zorah"), zorahLogs);
+
+    dataChild = findDataChild(renderUseResources({ switchSerial: true }));
+    await waitsFor(() => dataChild.props.decisionLogsCollection === noahLogs);
+
+    // switching makes decisionLogs pending for one render (its provided prop is stale), during
+    // which the parent resolves from the cache and provides the new prop in the same render pass
+    dataChild = findDataChild(renderUseResources({ switchSerial: true, userId: "zorah" }));
+    // everything is cached, so this settles synchronously within the render pass (no fetch)
+    await waitsFor(() => dataChild.props.providedUserId === "zorah");
+
+    expect(dataChild.props.decisionLogsLoadingState).toEqual("loaded");
+    expect(dataChild.props.decisionLogsCollection).toBe(zorahLogs);
+    expect(requestSpy.mock.calls.map(([key]) => key)).not.toContain(getLogsKey("zorah"));
+  });
+
   describe("for a resource with a 'provides' option", () => {
     it("will set the provided prop from its resource via the transform value", async () => {
       var actionsModel;
@@ -925,6 +968,16 @@ describe("resourcerer", () => {
 
       // first entry has params: {from: 0}
       await waitsFor(() => dataChild.props.hasLoaded);
+      expect(dataChild.props.searchQueryModel.params).toEqual({ from: 0 });
+    });
+
+    it("that can go back to pending without re-rendering endlessly", async () => {
+      dataChild = findDataChild(renderUseResources({ prefetch: true, prefetchGate: true }));
+      await waitsFor(() => hasLoaded(dataChild.props.searchQueryLoadingState));
+
+      dataChild = findDataChild(renderUseResources({ prefetch: true, prefetchGate: false }));
+
+      expect(dataChild.props.searchQueryLoadingState).toEqual("pending");
       expect(dataChild.props.searchQueryModel.params).toEqual({ from: 0 });
     });
 
