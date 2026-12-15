@@ -52,6 +52,7 @@ const getResources = (props) => ({
       searchQuery: {
         params: { from: props.page },
         prefetches: [{ page: props.page + 10 }],
+        ...("prefetchGate" in props ? { dependsOn: !!props.prefetchGate } : {}),
       },
     }
   : {}),
@@ -936,6 +937,7 @@ describe("resourcerer", () => {
     // switching makes decisionLogs pending for one render (its provided prop is stale), during
     // which the parent resolves from the cache and provides the new prop in the same render pass
     dataChild = findDataChild(renderUseResources({ switchSerial: true, userId: "zorah" }));
+    // everything is cached, so this settles synchronously within the render pass (no fetch)
     await waitsFor(() => dataChild.props.providedUserId === "zorah");
 
     expect(dataChild.props.decisionLogsLoadingState).toEqual("loaded");
@@ -966,6 +968,16 @@ describe("resourcerer", () => {
 
       // first entry has params: {from: 0}
       await waitsFor(() => dataChild.props.hasLoaded);
+      expect(dataChild.props.searchQueryModel.params).toEqual({ from: 0 });
+    });
+
+    it("that can go back to pending without re-rendering endlessly", async () => {
+      dataChild = findDataChild(renderUseResources({ prefetch: true, prefetchGate: true }));
+      await waitsFor(() => hasLoaded(dataChild.props.searchQueryLoadingState));
+
+      dataChild = findDataChild(renderUseResources({ prefetch: true, prefetchGate: false }));
+
+      expect(dataChild.props.searchQueryLoadingState).toEqual("pending");
       expect(dataChild.props.searchQueryModel.params).toEqual({ from: 0 });
     });
 

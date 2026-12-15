@@ -236,7 +236,10 @@ export function useResources<T extends ResourceKeys, O extends Record<string, an
     nextLoadingStates,
   );
   // "cached" is a misnomer...
+  // prefetched entries share a name with their main entry but not a cache key, so they must stay
+  // out of here (they also have no model state of their own). loadedResources never has them.
   const cachedResources = pendingResources
+    .filter(withoutPrefetch)
     .concat(loadedResources)
     .filter(([name, config]) => cachedModelsSinceLastEffect.current[name] !== getCacheKey(config));
 
